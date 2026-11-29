@@ -27,6 +27,9 @@
 #include "DeviceFormat.h"
 #include "MidiInput.h"
 #include "ExpoJuceMidiInput.h"
+#include "ExpoJuceOutputTap.h"
+#include "OutputTap.h"
+#include <mach/mach_time.h>
 #include "OwnerToken.h"
 #include "SequencePlayer.h"
 #include "BackgroundPolicy.h"
@@ -213,6 +216,9 @@ static AuxSettingsStore sAuxSettings; // atomics only
 // JUCE is destroyed by static destruction, after JUCE has shut down).
 static BackingTrack& sBackingTrack = *new BackingTrack();
 static AnalysisRing sAnalysis;        // atomics only
+// The output tap (ExpoJuceOutputTap.h): GraphPlayer writes it while a reader has it open. Lives for
+// the process, across shutdown and setup, so a reader's open survives an engine restart.
+static OutputTap sOutputTap;
 // Spectrum of the analysis ring, computed in -analysis on the calling thread (one FFT per call).
 // Holds JUCE buffers: heap-allocated and never freed, like sBackingTrack. sSpectrumBusy keeps two
 // concurrent -analysis calls off the shared FFT scratch (the second one reuses the last bands).
@@ -675,6 +681,42 @@ static int mainThreadMaxFramesPerSecond() {
 
 @end
 
+// ── Output tap (ExpoJuceOutputTap.h) ────────────────────────────────────────
+// Exported with stable C names; `used` keeps them through dead-code stripping although nothing in
+// the binary calls them directly (callers look them up at run time).
+
+// Nanoseconds (JUCE's host time, steady_clock) to mach_absolute_time units.
+static uint64_t outputTapHostTicks(uint64_t ns) {
+    static mach_timebase_info_data_t timebase = [] {
+        mach_timebase_info_data_t t{};
+        mach_timebase_info(&t);
+        return t;
+    }();
+    if (timebase.numer == 0 || timebase.denom == 0) return ns;
+    return (uint64_t)(((__uint128_t)ns * timebase.denom) / timebase.numer);
+}
+
+extern "C" __attribute__((visibility("default"), used))
+int expojuce_output_tap_open(double *sampleRate, int *channels) {
+    const double rate = sOutputTap.open();
+    if (sampleRate != nullptr) *sampleRate = rate;
+    if (channels != nullptr) *channels = OutputTap::kChannels;
+    return 1;
+}
+
+extern "C" __attribute__((visibility("default"), used))
+int expojuce_output_tap_read(float *interleaved, int maxFrames, uint64_t *hostTime) {
+    uint64_t ns = 0;
+    const int frames = sOutputTap.read(interleaved, maxFrames, &ns);
+    if (frames > 0 && hostTime != nullptr) *hostTime = outputTapHostTicks(ns);
+    return frames;
+}
+
+extern "C" __attribute__((visibility("default"), used))
+void expojuce_output_tap_close(void) {
+    sOutputTap.close();
+}
+
 @implementation ExpoJuceAudioEngine
 
 + (instancetype)sharedInstance {
@@ -1021,6 +1063,7 @@ static int mainThreadMaxFramesPerSecond() {
     sPlayer = new GraphPlayer();
     sPlayer->setProcessor(sGraph);
     sPlayer->setAnalysis(&sAnalysis);
+    sPlayer->setOutputTap(&sOutputTap);
     sDeviceManager->addAudioCallback(sPlayer);
 
     self.isReady = true;
@@ -2074,6 +2117,9 @@ static void recordTouchDelivery(double touchTimestamp, double entryTimestamp) {
 }
 
 + (void *)midiInputBytesFunction { return (void *)&expojuce_midi_input_bytes; }
++ (void *)outputTapOpenFunction { return (void *)&expojuce_output_tap_open; }
++ (void *)outputTapReadFunction { return (void *)&expojuce_output_tap_read; }
++ (void *)outputTapCloseFunction { return (void *)&expojuce_output_tap_close; }
 
 - (void)setWaveform:(NSString *)waveform {
     Waveform wf = Waveform::Sine;

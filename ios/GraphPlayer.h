@@ -8,6 +8,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "PolySynthProcessor.h" // diagPeakDecay
 #include "AnalysisRing.h"
+#include "OutputTap.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -30,6 +31,10 @@ public:
 
     // Output analysis (getAnalysis): written after the graph, before the test tone. nullptr = none.
     void setAnalysis(AnalysisRing* a) { analysis = a; }
+
+    // Output tap (ExpoJuceOutputTap.h): the same output, for native code that records it; written
+    // only while a reader has it open. nullptr = none. Set before the device starts.
+    void setOutputTap(OutputTap* t) { outputTap = t; }
 
     // Any thread: ask the audio thread to mix a 440 Hz test tone into the
     // device output (after the graph) for durationMs.
@@ -54,7 +59,7 @@ public:
                                           int numOutputChannels,
                                           int numSamples,
                                           const juce::AudioIODeviceCallbackContext& context) override {
-        juce::ignoreUnused(inputChannelData, numInputChannels, context);
+        juce::ignoreUnused(inputChannelData, numInputChannels);
         callbackCount.fetch_add(1, std::memory_order_relaxed);
 
         const int chans = std::min(numOutputChannels, capacityChannels);
@@ -99,6 +104,9 @@ public:
         outputPeak.store(std::max(blockPeak, held), std::memory_order_relaxed);
 
         if (analysis != nullptr) analysis->write(outputChannelData, numOutputChannels, numSamples);
+        if (outputTap != nullptr)
+            outputTap->write(outputChannelData, numOutputChannels, numSamples,
+                             context.hostTimeNs != nullptr ? *context.hostTimeNs : 0);
 
         mixTestTone(outputChannelData, numOutputChannels, numSamples);
     }
@@ -108,6 +116,7 @@ public:
         const double deviceSr = device->getCurrentSampleRate();
         if (deviceSr > 0.0) deviceSampleRate = deviceSr;
         if (analysis != nullptr) analysis->setSampleRate(deviceSampleRate);
+        if (outputTap != nullptr) outputTap->setSampleRate(deviceSampleRate);
 
         const int deviceBuffer = device->getCurrentBufferSizeSamples();
         const int outs = device->getActiveOutputChannels().countNumberOfSetBits();
@@ -158,6 +167,7 @@ private:
 
     juce::AudioProcessor* processor = nullptr;
     AnalysisRing* analysis = nullptr;
+    OutputTap* outputTap = nullptr;
     juce::AudioBuffer<float> buffer;     // preallocated in audioDeviceAboutToStart
     int capacitySamples = 0;             // allocated samples per channel
     int capacityChannels = 0;            // allocated channels

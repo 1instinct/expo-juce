@@ -12,6 +12,7 @@
 #include "AuxProcessor.h"
 #include "BackingTrack.h"
 #include "AnalysisRing.h"
+#include "OutputTap.h"
 #include "Arpeggiator.h"
 #include "SpectrumAnalyser.h"
 #include "DrumMachine.h"
@@ -2482,6 +2483,172 @@ static bool runAnalysis() {
                 empty.peak, empty.rms, monoLevels.rms, transportOk, (unsigned long long)gRenderAllocs.load());
     std::fflush(stdout);
     return pass;
+}
+
+//==============================================================================
+// Output tap (case `tap`). OutputTap through the shipped GraphPlayer callback: nothing is copied
+// while closed; once open, every frame of the graph output (a known sine) comes out bit-exact,
+// interleaved, both channels, over odd block sizes, with the first frame's host time exact against a
+// synthetic device clock (context.hostTimeNs), and 0 allocations in the callback; a mono device is
+// duplicated; a reader that falls more than the ring behind gets one empty read (the overrun skip),
+// then the next blocks with exact times again (a gap, never a shift); a device restart at another
+// rate gives kFormatChanged until reopened at the new rate; close stops the copying (kClosed); with
+// no device host time the times come from steady_clock; and a reader thread polling while a device
+// thread renders 2 s of blocks sees every frame once, in order.
+static bool runOutputTap() {
+    bool ok = true;
+    std::string why;
+    auto fail = [&](const char* what) { ok = false; if (why.empty()) why = what; };
+
+    SineSource sine;
+    OutputTap tap;
+    GraphPlayer player;
+    player.setProcessor(&sine);
+    player.setOutputTap(&tap);
+    FakeDevice device(48000, 256);
+    player.audioDeviceAboutToStart(&device);
+    juce::AudioBuffer<float> out(2, 1024);
+    const uint64_t base = 7'000'000'000ull;
+    uint64_t rendered = 0; // frames the sine has produced (its index)
+    uint64_t hostNs = 0;
+    auto render = [&](int n, bool withTime) {
+        out.clear();
+        hostNs = base + (uint64_t)std::llround((double)rendered * 1e9 / 48000.0);
+        juce::AudioIODeviceCallbackContext ctx{};
+        if (withTime) ctx.hostTimeNs = &hostNs;
+        tCountAllocs = true;
+        player.audioDeviceIOCallbackWithContext(nullptr, 0, out.getArrayOfWritePointers(), 2, n, ctx);
+        tCountAllocs = false;
+        rendered += (uint64_t)n;
+    };
+    const int sizes[3] = {256, 471, 100};
+
+    // Closed: nothing copied.
+    for (int b = 0; b < 4; ++b) render(sizes[b % 3], true);
+    if (tap.stats().framesWritten != 0) fail("wrote while closed");
+    uint64_t t = 0;
+    float buf[2 * 4096];
+    if (tap.read(buf, 4096, &t) != OutputTap::kClosed) fail("read while closed");
+
+    // Open: bit-exact frames and exact times.
+    if (tap.open() != 48000.0) fail("open rate");
+    const uint64_t firstIndex = rendered;
+    gRenderAllocs.store(0); gRenderFrees.store(0);
+    for (int b = 0; b < 30; ++b) render(sizes[b % 3], true);
+    const uint64_t allocs = gRenderAllocs.load() + gRenderFrees.load();
+    uint64_t expect = firstIndex;
+    double maxErr = 0.0, maxTimeErrNs = 0.0;
+    for (;;) {
+        const int n = tap.read(buf, 1000, &t);
+        if (n <= 0) break;
+        const double wantNs = (double)base + (double)expect * 1e9 / 48000.0;
+        maxTimeErrNs = std::max(maxTimeErrNs, std::fabs((double)t - wantNs));
+        for (int i = 0; i < n; ++i) {
+            const float v = SineSource::value((double)(expect + (uint64_t)i));
+            maxErr = std::max(maxErr, (double)std::max(std::fabs(buf[2 * i] - v), std::fabs(buf[2 * i + 1] - v)));
+        }
+        expect += (uint64_t)n;
+    }
+    if (expect != rendered) fail("frames missing");
+    if (maxErr != 0.0) fail("frames not bit-exact");
+    if (maxTimeErrNs > 1.0) fail("host time");
+    if (allocs != 0) fail("allocations in the callback");
+
+    // Overrun: more than the ring without reading, then one empty read, then exact again.
+    const uint64_t ring = OutputTap::kCapacityFrames;
+    while (rendered - expect < ring + 4096) render(512, true);
+    if (tap.stats().framesDropped == 0) fail("no drop past the ring");
+    if (tap.read(buf, 1000, &t) != 0) fail("overrun read not empty");
+    if (tap.stats().overruns != 1) fail("overrun not counted");
+    const uint64_t resume = rendered;
+    render(300, true);
+    render(300, true);
+    const int afterGap = tap.read(buf, 4096, &t);
+    const double resumeErrNs = std::fabs((double)t - ((double)base + (double)resume * 1e9 / 48000.0));
+    double gapErr = 0.0;
+    for (int i = 0; i < std::max(afterGap, 0); ++i)
+        gapErr = std::max(gapErr, (double)std::fabs(buf[2 * i] - SineSource::value((double)(resume + (uint64_t)i))));
+    if (afterGap != 600 || resumeErrNs > 1.0 || gapErr != 0.0) fail("after the overrun");
+
+    // Mono: duplicated.
+    {
+        OutputTap mono;
+        mono.open();
+        float half[64];
+        std::fill(std::begin(half), std::end(half), 0.25f);
+        const float* chans[1] = { half };
+        mono.write(chans, 1, 64, 123);
+        float m[128];
+        uint64_t mt = 0;
+        const int n = mono.read(m, 64, &mt);
+        bool same = n == 64 && mt == 123;
+        for (int i = 0; i < n; ++i) same = same && m[2 * i] == 0.25f && m[2 * i + 1] == 0.25f;
+        if (!same) fail("mono");
+    }
+
+    // A restart at another rate ends the reading until reopened.
+    FakeDevice device441(44100, 256);
+    player.audioDeviceAboutToStart(&device441);
+    if (tap.read(buf, 100, &t) != OutputTap::kFormatChanged) fail("format change not reported");
+    if (tap.open() != 44100.0) fail("reopen rate");
+    player.audioDeviceAboutToStart(&device);
+    tap.open();
+
+    // No device time: steady_clock.
+    const uint64_t before = OutputTap::steadyNowNs();
+    render(256, false);
+    const int nt = tap.read(buf, 4096, &t);
+    const uint64_t after = OutputTap::steadyNowNs();
+    if (nt != 256 || t < before || t > after) fail("steady clock fallback");
+
+    // Close stops the copying.
+    tap.close();
+    const uint64_t writtenAtClose = tap.stats().framesWritten;
+    render(256, true);
+    if (tap.stats().framesWritten != writtenAtClose || tap.read(buf, 100, &t) != OutputTap::kClosed) fail("close");
+
+    // Threads: a device thread renders 2 s in 128-frame blocks at full speed while a reader polls;
+    // every frame arrives once, in order (the reader keeps up, so no overrun).
+    tap.open();
+    const uint64_t threadStart = rendered;
+    std::atomic<bool> done{false};
+    uint64_t got = 0;
+    bool order = true;
+    std::thread reader([&] {
+        std::vector<float> rb(2 * 8192);
+        uint64_t rt = 0;
+        uint64_t next = threadStart;
+        for (;;) {
+            const bool finished = done.load(std::memory_order_acquire);
+            const int n = tap.read(rb.data(), 8192, &rt);
+            for (int i = 0; i < std::max(n, 0); ++i)
+                if (rb[2 * (size_t)i] != SineSource::value((double)(next + (uint64_t)i))) order = false;
+            if (n > 0) { next += (uint64_t)n; got += (uint64_t)n; }
+            if (finished && n <= 0) break;
+            if (n <= 0) std::this_thread::yield();
+        }
+    });
+    std::thread deviceThread([&] {
+        for (int b = 0; b < 750; ++b) {
+            render(128, true);
+            if ((b & 15) == 0) std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+        done.store(true, std::memory_order_release);
+    });
+    deviceThread.join();
+    reader.join();
+    const uint64_t threadFrames = rendered - threadStart;
+    const bool threadOk = got == threadFrames && order && tap.stats().overruns == 1;
+    if (!threadOk) fail("threaded reader");
+
+    std::printf("tap   output tap: closed copies nothing, bit-exact frames with exact times, overrun skip, mono,"
+                " rate change, steady clock, close, threaded reader  %-4s max err %.2g, time err %.2f ns,"
+                " dropped %llu, resume err %.2f ns, threaded %llu/%llu frames, allocs %llu%s%s\n",
+                ok ? "PASS" : "FAIL", maxErr, maxTimeErrNs, (unsigned long long)tap.stats().framesDropped, resumeErrNs,
+                (unsigned long long)got, (unsigned long long)threadFrames, (unsigned long long)allocs,
+                why.empty() ? "" : ", first failure: ", why.c_str());
+    std::fflush(stdout);
+    return ok;
 }
 
 //==============================================================================
@@ -6530,6 +6697,7 @@ int main(int argc, char** argv) {
     if (want("aux0")) unexpected += runAuxSilent() ? 0 : 1;
     if (want("rsa")) unexpected += runAuxRebuildState() ? 0 : 1;
     if (want("an")) unexpected += runAnalysis() ? 0 : 1;
+    if (want("tap")) unexpected += runOutputTap() ? 0 : 1;
     if (want("arp")) unexpected += runArp() ? 0 : 1;
     if (want("arpv")) unexpected += runArpVoices() ? 0 : 1;
     if (want("sp")) unexpected += runSpectrum() ? 0 : 1;

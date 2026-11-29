@@ -64,6 +64,11 @@ typedef void(^ExpoJuceBeatBlock)(double beat, double bpm, double position);
 // through the Objective-C runtime (NSClassFromString(@"ExpoJuceBridge")) when dlsym cannot, e.g.
 // in an executable whose global symbols were stripped.
 + (void *)midiInputBytesFunction NS_SWIFT_NAME(midiInputBytesFunction());
+// The addresses of expojuce_output_tap_open, _read and _close (ExpoJuceOutputTap.h), found the same
+// way: the engine's output for native code that records or streams it.
++ (void *)outputTapOpenFunction NS_SWIFT_NAME(outputTapOpenFunction());
++ (void *)outputTapReadFunction NS_SWIFT_NAME(outputTapReadFunction());
++ (void *)outputTapCloseFunction NS_SWIFT_NAME(outputTapCloseFunction());
 
 // ── Global Synth Params ──────────────────────────────────────────
 + (void)setWaveform:(NSString *)waveform;
