@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0-rc.4
 
 ### Added (iOS)
 

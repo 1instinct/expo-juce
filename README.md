@@ -630,7 +630,7 @@ if (hasMidiInput()) {
   callback (work done before the stamp is not counted).
 - Android and older binaries: `hasMidiInput()` is false, the setters return false.
 
-### Output tap (unreleased, iOS)
+### Output tap (0.10.0-rc.4+, iOS)
 
 The engine's output for an app's own native code that records or streams it: a video's
 soundtrack, an audio-only take. Plain C in `ios/ExpoJuceOutputTap.h`; there is no JS API, because
