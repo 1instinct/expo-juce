@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.10.0-rc.4
+
+### Added (iOS)
+
+- **Output tap.** `expojuce_output_tap_open`, `expojuce_output_tap_read` and `expojuce_output_tap_close`
+  (`ios/ExpoJuceOutputTap.h`, plain C): the engine's output, as interleaved stereo float frames with
+  each read's first frame stamped in host time (`mach_absolute_time` units), for an app's native
+  code that records or streams it. A lock-free single-producer ring written by the device callback
+  after the graph, before the test tone; nothing is copied while closed; a reader that falls more
+  than the ring (about 5.5 s at 48 kHz) behind skips ahead with correct times. `ExpoJuceBridge`'s
+  `outputTapOpenFunction` / `outputTapReadFunction` / `outputTapCloseFunction` return the functions
+  through the Objective-C runtime for stripped executables.
+- `ios/OutputTap.h` (pure C++), tested by the harness (case `tap`).
+
+### Android, web
+
+- No output tap yet; the C++ ring is portable, the Android host does not expose it.
+
 ## 0.10.0-rc.3
 
 ### Added (iOS)

@@ -66,6 +66,8 @@ Pod::Spec.new do |s|
     "SequencePlayer.h",
     "BackgroundPolicy.h",
     "ExpoJuceMidiInput.h", # plain C, but its <stdint.h> include trips check:headers; native callers dlsym it
+    "ExpoJuceOutputTap.h", # plain C (as ExpoJuceMidiInput.h): native callers dlsym it
+    "OutputTap.h",
     "SynthParamSmoother.h",
     "TouchVelocity.h",
   ]

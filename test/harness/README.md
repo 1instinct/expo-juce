@@ -10,7 +10,7 @@ From this directory, in WSL or any Linux shell:
 
 ```sh
 cmake -S . -B build && cmake --build build -j16 && ./build/harness
-./build/harness arp arpv sp   # only the cases named (ids: ctl, a … fx, mp, rs, rl, fx, fxb, …, bt, btt, btf, …, an, arp, arpv, sp, dr, drs, drb, drm, drd, lat, stall, stlog, rate, bsel, broute, mip, mim, mih, mic, own, seq, seqv, seqsm, bg, sm, smb, sml, sms, smq, smrt, smd, psm, psmv)
+./build/harness arp arpv sp   # only the cases named (ids: ctl, a … fx, mp, rs, rl, fx, fxb, …, bt, btt, btf, …, an, tap, arp, arpv, sp, dr, drs, drb, drm, drd, lat, stall, stlog, rate, bsel, broute, mip, mim, mih, mic, own, seq, seqv, seqsm, bg, sm, smb, sml, sms, smq, smrt, smd, psm, psmv)
 ```
 
 `./build/host_test` tests the Android host (`android/src/main/cpp/AndroidEngineHost.cpp`, built from the
@@ -79,6 +79,14 @@ Exit code non-zero on any failure.
   sample), `rsa` (aux settings and the track survive a rebuild), `an` (the `AnalysisRing` written
   by `GraphPlayer` holds a known sine at the expected scope indices, peak / rms since the
   last read, mono RMS, the transport published by the aux node). The `allocs` / `frees` counters also count `free()` inside render calls.
+- Output tap (`ios/OutputTap.h`, pure C++, through the shipped `GraphPlayer` callback): `tap` (nothing
+  copied while closed; once open every frame of a known sine comes out bit-exact, interleaved, with
+  the first frame's host time exact against a synthetic device clock, 0 allocations in the
+  callback; mono duplicated; a reader more than the ring behind gets one empty read, then exact
+  frames and times again; a device restart at another rate reports a format change until reopened;
+  steady_clock when the device gives no host time; close stops the copying; a reader thread polling
+  while a device thread renders 2 s sees every frame once, in order). Run it under
+  `-DHARNESS_SANITIZE=thread` after changing the ring.
 - Arpeggiator (`ios/Arpeggiator.h`, pure C++, driven with a recording sink): `arp` (the six
   pattern vectors of the design spec plus upDown edge cases, random membership and chord; at
   120 bpm / `1/16` / 48 kHz every hit lands exactly on `k × 6000` over the odd `kFxBlocks` sizes,

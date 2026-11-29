@@ -77,6 +77,9 @@
 + (uint64_t)claimModule { return [[ExpoJuceAudioEngine sharedInstance] claimModule]; }
 + (void)releaseModule:(uint64_t)token { [[ExpoJuceAudioEngine sharedInstance] releaseModule:token]; }
 + (void *)midiInputBytesFunction { return [ExpoJuceAudioEngine midiInputBytesFunction]; }
++ (void *)outputTapOpenFunction { return [ExpoJuceAudioEngine outputTapOpenFunction]; }
++ (void *)outputTapReadFunction { return [ExpoJuceAudioEngine outputTapReadFunction]; }
++ (void *)outputTapCloseFunction { return [ExpoJuceAudioEngine outputTapCloseFunction]; }
 
 // ── Global Params ──
 + (void)setWaveform:(NSString *)waveform { [[ExpoJuceAudioEngine sharedInstance] setWaveform:waveform]; }

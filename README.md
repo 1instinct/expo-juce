@@ -630,6 +630,40 @@ if (hasMidiInput()) {
   callback (work done before the stamp is not counted).
 - Android and older binaries: `hasMidiInput()` is false, the setters return false.
 
+### Output tap (0.10.0-rc.4+, iOS)
+
+The engine's output for an app's own native code that records or streams it: a video's
+soundtrack, an audio-only take. Plain C in `ios/ExpoJuceOutputTap.h`; there is no JS API, because
+the consumer is native (an `AVAssetWriter`, an encoder).
+
+```c
+double rate; int channels;
+expojuce_output_tap_open(&rate, &channels);          // channels is always 2
+float frames[2 * 4096]; uint64_t hostTime;
+int n = expojuce_output_tap_read(frames, 4096, &hostTime); // poll every ~10 ms, off the audio thread
+// n > 0: n interleaved L R frames, the first at hostTime (mach_absolute_time units)
+// n == EXPOJUCE_OUTPUT_TAP_FORMAT_CHANGED: the device restarted at another rate; reopen
+expojuce_output_tap_close();
+```
+
+- **What it carries:** the device output after the graph (effects, metronome and backing track
+  included), before the diagnostics test tone. Mono output is duplicated, and channels past the
+  second are left out.
+- **Times:** each read's first frame carries the device's render time stamp for its block (no
+  output latency added), in `mach_absolute_time` units. `CMClockMakeHostTimeFromSystemUnits`
+  turns it into a `CMTime` on the same clock as `CACurrentMediaTime`, so audio lines up with video
+  frames stamped from the host clock.
+- **Real time:** the audio thread copies one block into a lock-free single-producer ring (about
+  5.5 s at 48 kHz) and never locks or allocates. The first open allocates the ring (2 MiB, kept).
+  While closed, nothing is copied.
+- **Falling behind:** a reader more than the ring behind loses whole blocks. Its next read
+  returns 0 and skips ahead, and every frame after that is timed correctly: a gap, never a shift.
+- **Lookup:** code that must also run without this version looks the functions up with `dlsym`,
+  or through `ExpoJuceBridge`'s `outputTapOpenFunction` / `outputTapReadFunction` /
+  `outputTapCloseFunction` when the executable's global symbols are stripped (as for MIDI input).
+- **Harness:** `ios/OutputTap.h` is pure C++, tested by the harness (case `tap`, including a
+  threaded reader).
+
 ### Loop sequence and background playback (0.9.0-rc.5+, iOS)
 
 The engine can play a loop itself, on the audio thread at each note's exact sample against the

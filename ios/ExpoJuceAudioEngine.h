@@ -80,6 +80,10 @@ typedef void(^BeatCallback)(double beat, double bpm, double position);
 - (void)releaseModule:(uint64_t)token;
 // &expojuce_midi_input_bytes, for native callers that look it up through the Objective-C runtime.
 + (void *)midiInputBytesFunction;
+// &expojuce_output_tap_open / _read / _close (ExpoJuceOutputTap.h), likewise.
++ (void *)outputTapOpenFunction;
++ (void *)outputTapReadFunction;
++ (void *)outputTapCloseFunction;
 
 // Global synth params
 - (void)setWaveform:(NSString *)waveform;
