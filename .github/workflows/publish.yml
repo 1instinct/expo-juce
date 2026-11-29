@@ -2,9 +2,16 @@ name: Publish to npm
 
 # Push a tag `v<package.json version>` to publish. Versions with a prerelease part
 # (0.9.0-rc.1) go to the `next` dist-tag; plain versions (0.9.0) go to `latest`.
+#
+# Or run it by hand from `main` (Actions → Publish to npm → Run workflow, or
+# `gh workflow run publish.yml --ref main`), for when the tag can't be pushed from where the
+# release is made: it publishes `main`'s package.json version and the GitHub release step creates
+# the tag `v<version>` on that commit. The tag it creates is pushed with this workflow's token, so
+# it does not start a second run.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -36,10 +43,22 @@ jobs:
         id: version
         run: |
           version=$(node -p 'require("./package.json").version')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+          tag="v$version"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            # A manual run publishes main only, and only a version that has no tag yet.
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::run this workflow by hand from main only (got $GITHUB_REF)"
+              exit 1
+            fi
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+              echo "::error::tag $tag already exists; publish it by pushing that tag, or bump package.json"
+              exit 1
+            fi
+          elif [ "$tag" != "$GITHUB_REF_NAME" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match package.json version $version"
             exit 1
           fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if [ -n "$(npm view "expo-juce@$version" version 2>/dev/null)" ]; then
             echo "::error::expo-juce@$version is already on npm"
             exit 1
@@ -59,8 +78,14 @@ jobs:
 
       - name: GitHub release
         run: |
-          flags="--generate-notes --verify-tag"
+          tag="${{ steps.version.outputs.tag }}"
+          # A tag push already has its tag; a manual run creates it here, on the published commit.
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            flags="--generate-notes --target $GITHUB_SHA"
+          else
+            flags="--generate-notes --verify-tag"
+          fi
           [ "${{ steps.version.outputs.prerelease }}" = "true" ] && flags="$flags --prerelease"
-          gh release create "$GITHUB_REF_NAME" $flags --title "$GITHUB_REF_NAME"
+          gh release create "$tag" $flags --title "$tag"
         env:
           GH_TOKEN: ${{ github.token }}
